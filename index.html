@@ -133,7 +133,6 @@
     import { initializeApp } from "https://www.gstatic.com/firebasejs/10.7.1/firebase-app.js";
     import { getDatabase, ref, onValue, update, set, remove } from "https://www.gstatic.com/firebasejs/10.7.1/firebase-database.js";
 
-    // --- ফায়ারবেস সেটআপ ---
     const firebaseConfig = {
         apiKey: "AIzaSyChTxo_8hg_6_y2e5BvXQWcpMW-j_wGSOLs",
         databaseURL: "https://mygameonlin-default-rtdb.firebaseio.com",
@@ -146,13 +145,11 @@
     const urlParams = new URLSearchParams(window.location.search);
     const userPhone = urlParams.get('user');
 
-    // --- গেম ভেরিয়েবল ---
-    let balance = 0, mult = 1.00, active = false, bettingOpen = false, gameLoop;
+    let balance = 0, mult = 1.00, active = false, bettingOpen = true, gameLoop;
     let adminMode = 'auto', adminManualTrigger = false;
     let slotState = { 1: { status: 'none', amt: 0 }, 2: { status: 'none', amt: 0 } };
     let betTotal = 0, winTotal = 0, playersIn = 0, cashedCount = 0;
 
-    // --- ডাটাবেজ থেকে ডাটা সিঙ্ক ---
     if(userPhone) {
         onValue(ref(db, 'users/' + userPhone), (snapshot) => {
             if(snapshot.exists()){
@@ -169,18 +166,15 @@
         }
     });
 
-    // লাইভ বেট টেবিল সিঙ্ক
     onValue(ref(db, 'live_bets'), (snap) => {
         const container = document.getElementById('liveBetsContainer');
         container.innerHTML = '';
         let pCount = 0, bSum = 0, wSum = 0, cCount = 0;
-        
         if(snap.exists()){
             snap.forEach(child => {
                 const data = child.val();
                 pCount++; bSum += data.amt;
                 if(data.cashed) { wSum += (data.amt * data.x); cCount++; }
-
                 const row = document.createElement('div');
                 row.className = 'stats-row' + (data.cashed ? ' win-row' : '');
                 row.innerHTML = `<span>${data.phone.substring(0,2)}***${data.phone.slice(-2)}</span>
@@ -194,7 +188,6 @@
         updateUI();
     });
 
-    // --- ইউজার ফাংশনস ---
     window.updateUI = () => { 
         document.getElementById('balanceDisplay').innerText = balance.toFixed(2);
         document.getElementById('totalBetSum').innerText = "৳" + betTotal.toFixed(0);
@@ -216,11 +209,16 @@
 
         if (slotState[n].status === 'none') {
             if (balance < amt) { showAlert("Insufficient Balance!"); return; }
-            if (!bettingOpen) { showAlert("Wait for next round!"); return; }
             
+            // বিমান ওড়া অবস্থায় বেট ধরলে 'waiting' হবে এবং নেক্সট রাউন্ডের জন্য ট্যাগ দেখাবে
             slotState[n].status = 'waiting'; slotState[n].amt = amt;
             await update(ref(db, 'users/' + userPhone), { balance: balance - amt });
-            await set(ref(db, 'live_bets/' + userPhone + '_' + n), { phone: userPhone, amt: amt, cashed: false });
+            
+            if (!active) {
+                await set(ref(db, 'live_bets/' + userPhone + '_' + n), { phone: userPhone, amt: amt, cashed: false });
+            } else {
+                document.getElementById('nextRoundTag').style.display = "inline";
+            }
             
             inputEl.disabled = true; btn.innerText = "CANCEL"; btn.classList.replace('btn-green', 'btn-red');
         } else if (slotState[n].status === 'waiting') {
@@ -228,6 +226,11 @@
             await remove(ref(db, 'live_bets/' + userPhone + '_' + n));
             slotState[n].status = 'none';
             inputEl.disabled = false; btn.innerText = "BET"; btn.classList.replace('btn-red', 'btn-green');
+            
+            // যদি কোনো ওয়েটিং বেট না থাকে তবে ট্যাগ সরিয়ে ফেলুন
+            if(slotState[1].status !== 'waiting' && slotState[2].status !== 'waiting') {
+                document.getElementById('nextRoundTag').style.display = "none";
+            }
         } else if (active && slotState[n].status === 'active') {
             let win = slotState[n].amt * mult;
             slotState[n].status = 'cashed';
@@ -240,11 +243,12 @@
     }
 
     function startRound() {
-        active = true; bettingOpen = false;
+        active = true;
         document.getElementById('timer-wrapper').style.display = "none";
         document.getElementById('multiplier').style.display = "block";
         document.getElementById('statusText').innerText = "FLYING...";
         document.getElementById('rocket').classList.add('rocket-vibrate');
+        document.getElementById('nextRoundTag').style.display = "none";
         
         for (let i = 1; i <= 2; i++) {
             if (slotState[i].status === 'waiting') {
@@ -260,9 +264,7 @@
         gameLoop = setInterval(() => {
             mult += (mult < 3) ? 0.01 : (mult < 10) ? 0.05 : 0.15;
             document.getElementById('multiplier').innerText = mult.toFixed(2) + "x";
-            
             for(let i=1; i<=2; i++) if(slotState[i].status === 'active') document.getElementById('winVal'+i).innerText = "৳" + (slotState[i].amt * mult).toFixed(2);
-            
             let moveX = Math.min((mult-1)*60, 260), moveY = Math.min((mult-1)*40, 160);
             document.getElementById('rocket').style.left = (20 + moveX) + "px";
             document.getElementById('rocket').style.bottom = (20 + moveY) + "px";
@@ -272,7 +274,7 @@
         }, 80);
     }
 
-    function finishRound() {
+    async function finishRound() {
         clearInterval(gameLoop); active = false;
         document.getElementById('multiplier').innerText = "FLEW AWAY!";
         document.getElementById('multiplier').style.color = "#ff3333";
@@ -285,7 +287,16 @@
                 document.getElementById('betAmt' + i).disabled = false;
             }
         }
-        remove(ref(db, 'live_bets'));
+        
+        await remove(ref(db, 'live_bets'));
+        
+        // ওয়েটিং বেটগুলোকে ফায়ারবেসে পাঠিয়ে দেওয়া যাতে নতুন রাউন্ড শুরু হলে দেখা যায়
+        for (let i = 1; i <= 2; i++) {
+            if (slotState[i].status === 'waiting') {
+                await set(ref(db, 'live_bets/' + userPhone + '_' + i), { phone: userPhone, amt: slotState[i].amt, cashed: false });
+            }
+        }
+
         setTimeout(() => { 
             document.getElementById('multiplier').style.color = "white"; 
             startCountdown(); 
@@ -293,7 +304,7 @@
     }
 
     function startCountdown() {
-        bettingOpen = true; mult = 1.00;
+        mult = 1.00;
         document.getElementById('multiplier').style.display = "none";
         document.getElementById('rocket').style.opacity = "1";
         document.getElementById('rocket').style.left = "20px";
@@ -314,9 +325,6 @@
         if (!el.disabled) { let val = (parseInt(el.value) || 0) + v; if (val >= 10) el.value = val; }
     };
 
-    updateUI();
-    startCountdown();
-
     function showWinAnimation(amount) {
         const gameBox = document.getElementById('game-box');
         const div = document.createElement('div');
@@ -325,6 +333,8 @@
         gameBox.appendChild(div);
         setTimeout(() => div.remove(), 2000);
     }
+
+    startCountdown();
 </script>
 </body>
 </html>
